@@ -821,27 +821,43 @@ def _over_budget_setup():
 
 def test_table_over_budget_section_lists_limit_reached_instances() -> None:
     output = format_analyze_table(_report(*_over_budget_setup()))
-    assert "OVER ALLOCATION BUDGET" in output
+    assert "OVER BUDGET" in output
     assert "  - AtLimit" in output
     assert "  - Running" not in output
 
 
 def test_table_no_over_budget_section_under_budget() -> None:
     account, result, cfgs, optimizer = _no_changes_setup()
-    assert "OVER ALLOCATION BUDGET" not in format_analyze_table(_report(account, result, cfgs, optimizer))
+    assert "OVER BUDGET" not in format_analyze_table(_report(account, result, cfgs, optimizer))
 
 
 def test_json_over_budget_and_limit_reached() -> None:
     payload = json.loads(format_analyze_json(_report(*_over_budget_setup())))
-    assert payload["account"]["over_allocation_budget"] is True
+    assert payload["account"]["over_budget"] is True
     assert [(i["name"], i["limit_reached"]) for i in payload["instances"]] == [("AtLimit", True), ("Running", False)]
     assert [i["new_allocation_seconds"] for i in payload["instances"]] == [60, 700]
+
+
+def test_json_over_budget_when_floors_overflow_under_budget() -> None:
+    """Usage of 950s is under the 1000s budget, but Busy's usage plus Idle's minimum of 100 is not."""
+    idle = _make_instance(CRN_A, allocation=200, name="Idle")
+    busy = _make_instance(CRN_B, allocation=800, name="Busy", consumed=950, consumed_24h=1)
+    account = _make_account((idle, busy), budget=1000)
+    cfgs = [_make_config(CRN_A, name="Idle"), _make_config(CRN_B, name="Busy")]
+    optimizer = AllocationOptimizer(account, cfgs, minimum_allocation_seconds=100)
+    assert not account.over_allocation_budget
+
+    payload = json.loads(format_analyze_json(_report(account, optimizer.optimize(), cfgs, optimizer)))
+
+    assert payload["account"]["over_budget"] is True
+    assert payload["validation_errors"] == []
+    assert [i["new_allocation_seconds"] for i in payload["instances"]] == [100, 900]
 
 
 def test_json_not_over_budget() -> None:
     account, result, cfgs, optimizer = _no_changes_setup()
     payload = json.loads(format_analyze_json(_report(account, result, cfgs, optimizer)))
-    assert payload["account"]["over_allocation_budget"] is False
+    assert payload["account"]["over_budget"] is False
     assert payload["instances"][0]["limit_reached"] is False
 
 

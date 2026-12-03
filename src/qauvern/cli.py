@@ -248,7 +248,7 @@ def show(ctx, config: str, api_key: str | None):
         allocation_reserve_percent=config_parser.allocation_reserve_percent,
     )
     if optimizer.over_budget:
-        click.echo("Over allocation budget: allocations are capped at 28-day usage (fairness >= 1.0)")
+        click.echo("Over budget: allocations are capped at 28-day usage (fairness >= 1.0)")
     if account.unmanaged_allocation_seconds > 0:
         click.echo(
             f"Held by unconfigured instances: {format_seconds(account.unmanaged_allocation_seconds)} "

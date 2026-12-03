@@ -56,9 +56,14 @@ The optimizer validates the resulting plan against these invariants and refuses 
 
 ### Over-budget regime
 
-Some plans let an account's usage exceed its allocation budget. Once the account's 28-day usage across every instance on the account+plan (including unconfigured ones, from `/v1/analytics/usage` filtered by `plan`) reaches `allocation_budget_seconds`, the optimizer switches regimes automatically. A zero budget always counts as over budget. The account *limit* plays no part: it is a separate, higher ceiling above which nothing runs at all.
+Some plans let an account's usage exceed its allocation budget. The optimizer switches regimes automatically once the account is **over budget**, meaning either:
 
-Once an account is over its allocation budget, every instance should have `fairness >= 1.0`. Since `fairness = usage / allocation`, the regime makes this structural by inverting invariant 2: allocation is capped at 28-day usage rather than floored at it. Water-fill still distributes by activity score, up to that cap, so a busy instance lands *at* 1.0 rather than far above it.
+- The account's 28-day usage across every instance on the account+plan (including unconfigured ones, from `/v1/analytics/usage` filtered by `plan`) reaches `allocation_budget_seconds`. A zero budget always counts.
+- The under-budget floors (step 3), plus allocation held by instances qauvern doesn't manage, overflow the effective budget (invariant 1). This usually happens first, while usage is still below the budget: every instance using less than `minimum_allocation_seconds` is floored at the full minimum, and the reserve shrinks the cap. Holding the under-budget regime would then only fail validation.
+
+Neither condition depends on managed instances' current allocations, so applying a result can't flip the regime back on the next run. The account *limit* plays no part: it is a separate, higher ceiling above which nothing runs at all.
+
+Once an account is over budget, every instance should have `fairness >= 1.0`. Since `fairness = usage / allocation`, the regime makes this structural by inverting invariant 2: allocation is capped at 28-day usage rather than floored at it. Water-fill still distributes by activity score, up to that cap, so a busy instance lands *at* 1.0 rather than far above it.
 
 An instance has **reached its limit** when its 28-day usage is at or above its effective limit, so it cannot run. These instances are excluded from water-fill and held at their floor, freeing allocation for instances that can run. (This exclusion applies under budget too, where it changes nothing: the floor of `consumed_seconds` already leaves no room.) The check reads the resolved limit, so if a net grant raises the limit above usage, the instance is no longer considered to have reached it, and becomes eligible for water-fill again on that same `optimize()` run.
 
