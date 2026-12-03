@@ -56,6 +56,7 @@ class AnalyzeReport:
     result: OptimizationResult
     instance_configs: tuple[InstanceConfig, ...]
     validation_errors: tuple[str, ...]
+    over_budget: bool
     over_budget_warnings: tuple[str, ...]
     limit_reached_crns: frozenset[str]
     allocation_reserve_percent: float
@@ -81,6 +82,7 @@ class AnalyzeReport:
             result=result,
             instance_configs=tuple(instance_configs),
             validation_errors=tuple(errors),
+            over_budget=optimizer.over_budget,
             over_budget_warnings=tuple(warnings),
             limit_reached_crns=optimizer.limit_reached_crns,
             allocation_reserve_percent=optimizer.allocation_reserve_percent,
@@ -175,7 +177,7 @@ def format_analyze_table(report: AnalyzeReport) -> str:
 
 def _format_over_budget_section(report: AnalyzeReport) -> list[str]:
     """Explain the over-budget regime when it is in effect, or nothing otherwise."""
-    if not report.account.over_allocation_budget:
+    if not report.over_budget:
         return []
     lines = [
         "",
@@ -304,7 +306,7 @@ def format_analyze_json(report: AnalyzeReport) -> str:
             "configured_consumed_seconds": account.configured_consumed_seconds,
             "limit_seconds": account.limit_seconds,
             "unmanaged_allocation_seconds": account.unmanaged_allocation_seconds,
-            "over_allocation_budget": account.over_allocation_budget,
+            "over_allocation_budget": report.over_budget,
         },
         "reserve": {
             "percent": report.allocation_reserve_percent,

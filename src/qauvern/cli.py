@@ -241,7 +241,13 @@ def show(ctx, config: str, api_key: str | None):
     click.echo(f"Unallocated: {format_seconds(account.unallocated_seconds)}")
     click.echo(f"Consumed (all instances): {format_seconds(account.consumed_seconds)}")
     click.echo(f"Consumed (configured instances): {format_seconds(account.configured_consumed_seconds)}")
-    if account.over_allocation_budget:
+    optimizer = AllocationOptimizer(
+        account,
+        config_parser.instance_configs,
+        config_parser.minimum_allocation_seconds,
+        allocation_reserve_percent=config_parser.allocation_reserve_percent,
+    )
+    if optimizer.over_budget:
         click.echo("Over allocation budget: allocations are capped at 28-day usage (fairness >= 1.0)")
     if account.unmanaged_allocation_seconds > 0:
         click.echo(
@@ -249,12 +255,7 @@ def show(ctx, config: str, api_key: str | None):
             "(not shown below; counted against cap)"
         )
     if config_parser.allocation_reserve_percent > 0:
-        pool, _ = AllocationOptimizer(
-            account,
-            config_parser.instance_configs,
-            config_parser.minimum_allocation_seconds,
-            allocation_reserve_percent=config_parser.allocation_reserve_percent,
-        ).redistribution_pool()
+        pool, _ = optimizer.redistribution_pool()
         click.echo(format_reserve_summary(pool, config_parser.allocation_reserve_percent))
     limit_display = format_seconds(account.limit_seconds) if account.limit_seconds else "Unlimited"
     click.echo(f"Limit: {limit_display}")
@@ -264,9 +265,7 @@ def show(ctx, config: str, api_key: str | None):
     click.echo(f"INSTANCE USAGE SUMMARY ({len(account.instances)} configured)")
     click.echo("=" * 80)
 
-    table_data, headers = format_instance_summary_table(
-        account.instances, over_allocation_budget=account.over_allocation_budget
-    )
+    table_data, headers = format_instance_summary_table(account.instances, over_budget=optimizer.over_budget)
 
     click.echo(tabulate(table_data, headers=headers, tablefmt="grid"))
 

@@ -10,6 +10,7 @@
 
 """Optimization algorithm for IBM Quantum instance allocation."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from functools import cached_property
@@ -84,10 +85,10 @@ class AllocationOptimizer:
     ):
         """Initialize the optimizer.
 
-        Once the account is over its allocation budget (`AccountPlan.over_allocation_budget`),
-        the optimizer switches to the over-budget regime: see `Floor`, `Ceiling`, and
-        `limit_reached_crns`. The account *limit* plays no part: it is a separate, higher
-        ceiling above which nothing runs at all.
+        Once the account is over its allocation budget (`over_budget`), the optimizer
+        switches to the over-budget regime: see `Floor`, `Ceiling`, and `limit_reached_crns`.
+        The account *limit* plays no part: it is a separate, higher ceiling above which
+        nothing runs at all.
 
         Args:
             account: AccountPlan with instances to optimize
@@ -147,42 +148,64 @@ class AllocationOptimizer:
     def _managed(self) -> list[InstanceState]:
         return [inst for inst in self.account.instances if inst.crn in self._configs]
 
+    @cached_property
+    def over_budget(self) -> bool:
+        """Whether the account is over its allocation budget, which switches the optimizer to the over-budget regime."""
+        return self.account.over_allocation_budget
+
     def _floor(self, instance: InstanceState) -> Floor:
+        """The instance's floor in the current regime."""
+        return self._over_budget_floor(instance) if self.over_budget else self._under_budget_floor(instance)
+
+    def _under_budget_floor(self, instance: InstanceState) -> Floor:
+        consumed = Floor(instance.consumed_seconds, "consumed_seconds")
+        return consumed if consumed.value >= self._minimum_floor.value else self._minimum_floor
+
+    def _over_budget_floor(self, instance: InstanceState) -> Floor:
+        consumed = Floor(instance.consumed_seconds, "consumed_seconds")
+        return consumed if 0 < consumed.value < self._minimum_floor.value else self._minimum_floor
+
+    @cached_property
+    def _minimum_floor(self) -> Floor:
         # Never 0, which IQP treats as archiving the instance, even if the config
         # sets minimum_allocation_seconds to 0.
-        minimum = Floor(max(1, self.minimum_allocation_seconds), "minimum_allocation_seconds")
-        consumed = Floor(instance.consumed_seconds, "consumed_seconds")
-        if not self.account.over_allocation_budget:
-            return consumed if consumed.value >= minimum.value else minimum
-        return consumed if 0 < consumed.value < minimum.value else minimum
+        return Floor(max(1, self.minimum_allocation_seconds), "minimum_allocation_seconds")
 
     def _ceiling(self, instance: InstanceState) -> Ceiling | None:
-        if self.account.over_allocation_budget:
+        if self.over_budget:
             return Ceiling(instance.consumed_seconds, "consumed_seconds")
         limit = self.effective_limits[instance.crn]
         return Ceiling(limit, "effective_limit") if limit is not None else None
 
+    @cached_property
+    def _reserve_amount(self) -> int:
+        """A fixed slice of the account budget held back, so total allocation never exceeds `_effective_budget`."""
+        return int(self.account.allocation_budget_seconds * self.allocation_reserve_percent / 100)
+
+    @cached_property
+    def _effective_budget(self) -> int:
+        return self.account.allocation_budget_seconds - self._reserve_amount
+
+    def _headroom_above(self, floor: Callable[[InstanceState], Floor]) -> int:
+        """Seconds left under the effective budget if every managed instance sat at its `floor`.
+
+        That is unallocated seconds + sum(allocation − floor) over managed
+        instances − reserve. Negative when those floors, plus allocation held by
+        instances we don't manage, overflow the effective budget.
+        """
+        held_above_floors = sum(inst.allocation_seconds - floor(inst).value for inst in self._managed)
+        return self.account.unallocated_seconds + held_above_floors - self._reserve_amount
+
     def redistribution_pool(self) -> tuple[int, int]:
         """Return (distributable_pool, reserve_amount) in seconds.
 
-        `reserve_amount` is a fixed slice of the *account budget* —
-        `allocation_budget_seconds * reserve_percent / 100` — held back so total
-        allocation never exceeds `budget * (1 - reserve%/100)`.
-
-        `raw_pool` is the movable headroom: unallocated seconds + sum(allocation -
-        floor) over managed instances. `distributable_pool` is whatever movable
-        headroom survives after withholding the reserve, clamped at 0 (the reserve
-        can swallow the entire pool). Unlike the reserve, it is not a fixed fraction
-        of anything — it is what water-fill is actually allowed to award.
+        `distributable_pool` is what water-fill may award: the headroom above
+        every managed instance's floor, clamped at 0 since the reserve can
+        swallow it entirely. Unlike the reserve, it is not a fixed fraction of
+        anything.
         """
-        raw_pool = max(
-            0,
-            self.account.unallocated_seconds
-            + sum(inst.allocation_seconds - self._floor(inst).value for inst in self._managed),
-        )
-        reserve_amount = int(self.account.allocation_budget_seconds * self.allocation_reserve_percent / 100)
-        distributable = max(0, raw_pool - reserve_amount)
-        return distributable, reserve_amount
+        distributable = max(0, self._headroom_above(self._floor))
+        return distributable, self._reserve_amount
 
     def optimize(self) -> OptimizationResult:
         """Compute allocation and limit recommendations.
@@ -304,7 +327,7 @@ class AllocationOptimizer:
             suffix = " — capped at 28d usage" if ceiling.source == "consumed_seconds" else " — capped at limit"
         return f"Active (score {inst.activity_score:.1f}, fairness {inst.fairness:.2f}){suffix}"
 
-    def _budget_breach_error(self, total_allocated: int, budget: int, reserve_amount: int) -> str:
+    def _budget_breach_error(self, total_allocated: int) -> str:
         """Build the message for a projection that exceeds the effective budget.
 
         The cap is the effective budget = account budget − reserve (the reserve is
@@ -326,13 +349,13 @@ class AllocationOptimizer:
         config minimum, so rather than blaming usage, the message names the regime
         with the total the floors require.
         """
-        effective_budget = budget - reserve_amount
-        over = total_allocated - effective_budget
+        budget = self.account.allocation_budget_seconds
+        over = total_allocated - self._effective_budget
 
-        if reserve_amount > 0:
+        if self._reserve_amount > 0:
             cap_expr = (
-                f"the {effective_budget}s cap ({budget}s account budget "
-                f"− {reserve_amount}s reserve at {self.allocation_reserve_percent}%)"
+                f"the {self._effective_budget}s cap ({budget}s account budget "
+                f"− {self._reserve_amount}s reserve at {self.allocation_reserve_percent}%)"
             )
         else:
             cap_expr = f"the {budget}s account budget"
@@ -348,7 +371,7 @@ class AllocationOptimizer:
         min_alloc_bucket = floor_total - consumed_bucket
 
         drivers: list[str] = []
-        if self.account.over_allocation_budget:
+        if self.over_budget:
             drivers.append(
                 f"the account is over its allocation budget, and floors require {floor_total}s "
                 "(each instance's minimum_allocation_seconds, or its 28-day usage if lower)"
@@ -363,10 +386,10 @@ class AllocationOptimizer:
 
         # Only the qauvern-owned knobs are actionable.
         fixes: list[str] = []
-        if reserve_amount > 0:
+        if self._reserve_amount > 0:
             fixes.append("lower allocation_reserve_percent")
         # Over budget, every floor is at most the minimum, so lowering it always helps.
-        if min_alloc_bucket > 0 or self.account.over_allocation_budget:
+        if min_alloc_bucket > 0 or self.over_budget:
             fixes.append("lower minimum_allocation_seconds")
 
         message = f"Total instance allocations ({total_allocated}s) exceed {cap_expr} by {over}s."
@@ -390,7 +413,7 @@ class AllocationOptimizer:
         errors instead. Callers should print these to stderr; they aren't a reason
         to block applying changes.
         """
-        if not self.account.over_allocation_budget:
+        if not self.over_budget:
             return []
         warnings = []
         for inst in self._managed:
@@ -438,10 +461,6 @@ class AllocationOptimizer:
 
         # Invariant 1: total projected allocation must fit under the effective
         # budget = account budget − reserve (the reserve is 0 when unset).
-        _, reserve_amount = self.redistribution_pool()
-        budget = self.account.allocation_budget_seconds
-        effective_budget = budget - reserve_amount
-
         total_allocated = (
             sum(
                 result.allocation_changes[inst.crn].new
@@ -451,8 +470,8 @@ class AllocationOptimizer:
             )
             + self.account.unmanaged_allocation_seconds
         )
-        if total_allocated > effective_budget:
-            errors.append(self._budget_breach_error(total_allocated, budget, reserve_amount))
+        if total_allocated > self._effective_budget:
+            errors.append(self._budget_breach_error(total_allocated))
 
         # Invariants 2–5: per managed instance
         for inst in self._managed:
@@ -463,12 +482,12 @@ class AllocationOptimizer:
             # Invariant 2: allocation >= 28-day usage, or <= 28-day usage when over
             # budget. The latter only fires when the breach exceeds the floor, like
             # invariant 4, so an unused instance's minimum isn't reported.
-            if not self.account.over_allocation_budget and new_alloc < inst.consumed_seconds:
+            if not self.over_budget and new_alloc < inst.consumed_seconds:
                 errors.append(
                     f"Instance {inst.crn}: new_allocation ({new_alloc}s) is below "
                     f"28-day usage ({inst.consumed_seconds}s)"
                 )
-            if self.account.over_allocation_budget and new_alloc > inst.consumed_seconds and new_alloc > floor.value:
+            if self.over_budget and new_alloc > inst.consumed_seconds and new_alloc > floor.value:
                 errors.append(
                     f"Instance {inst.crn}: new_allocation ({new_alloc}s) exceeds 28-day usage "
                     f"({inst.consumed_seconds}s) while the account is over its allocation budget"
@@ -476,7 +495,7 @@ class AllocationOptimizer:
 
             # Invariant 3: allocation >= minimum_allocation_seconds, relaxed to 28-day
             # usage when over budget. A 0 result is left to invariant 5.
-            usage_relaxes_minimum = self.account.over_allocation_budget and floor.source == "consumed_seconds"
+            usage_relaxes_minimum = self.over_budget and floor.source == "consumed_seconds"
             if usage_relaxes_minimum and new_alloc < inst.consumed_seconds:
                 errors.append(
                     f"Instance {inst.crn}: new_allocation ({new_alloc}s) is below 28-day usage "
