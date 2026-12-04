@@ -1098,7 +1098,7 @@ def test_over_budget_worked_example() -> None:
     inst_3 = _active_instance("crn:3", allocation=155, consumed=300, limit=1000, consumed_24h=100)
     account = _make_account(1000, inst_1, inst_2, inst_3, consumed=1200)
     optimizer = AllocationOptimizer(account, [_make_config("crn:1"), _make_config("crn:2"), _make_config("crn:3")])
-    assert optimizer.account.over_allocation_budget
+    assert optimizer.over_budget
 
     result = optimizer.optimize()
 
@@ -1116,14 +1116,14 @@ def test_over_budget_worked_example() -> None:
 def test_over_budget_starts_when_usage_equals_budget() -> None:
     inst = _active_instance("crn:a", allocation=500, consumed=400)
     optimizer = AllocationOptimizer(_make_account(1000, inst, consumed=1000), [_make_config("crn:a")])
-    assert optimizer.account.over_allocation_budget
+    assert optimizer.over_budget
     assert _projected(optimizer.optimize(), optimizer.account)["crn:a"] == 400
 
 
 def test_under_budget_one_second_below() -> None:
     inst = _active_instance("crn:a", allocation=500, consumed=400)
     optimizer = AllocationOptimizer(_make_account(1000, inst, consumed=999), [_make_config("crn:a")])
-    assert not optimizer.account.over_allocation_budget
+    assert not optimizer.over_budget
     assert _projected(optimizer.optimize(), optimizer.account)["crn:a"] == 1000
 
 
@@ -1157,7 +1157,7 @@ def test_under_budget_limit_reached_is_reported_and_pinned_at_usage() -> None:
     other = _active_instance("crn:b", allocation=100, consumed=100)
     account = _make_account(10_000, inst, other)
     optimizer = AllocationOptimizer(account, [_make_config("crn:a"), _make_config("crn:b")])
-    assert not optimizer.account.over_allocation_budget
+    assert not optimizer.over_budget
 
     result = optimizer.optimize()
 
