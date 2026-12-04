@@ -222,122 +222,11 @@ def test_validate_allocations_includes_unmanaged() -> None:
 # Invariant 1: total allocation cap (account budget − reserve)
 #
 # A single check: total projected allocation must fit under the effective budget
-# (account budget minus any reserve). The reserve is 0 when unset, so these cases
-# exercise the plain-budget cap; the reserve-buffer cases follow below.
+# (account budget minus any reserve). The plain-budget cases are under
+# validate_allocations above; these exercise a reserve.
 #
-# Note that we expect the optimizer _can_ produce plans that violate this
-# invariant.
-# ---------------------------------------------------------------------------
-
-
-def test_optimize_in_debt_account_overruns_budget_with_consumed_floor_diagnostic() -> None:
-    """Floors driven by consumed_seconds: diagnostic blames 28-day usage and offers
-    no fix (config can't lower the floor)."""
-    # budget=200, usage 150 < 200 so under budget. consumed (80, 70) ≥ min_alloc=60
-    # so floors come from consumed_seconds and sum to 150; with 60 held by an
-    # unconfigured instance that's 210 > 200. raw_pool is negative → pool=0.
-    a = _inactive_instance("crn:a", allocation=50, consumed=80)
-    b = _inactive_instance("crn:b", allocation=40, consumed=70)
-    unconfigured = _inactive_instance("crn:u", allocation=60)
-    optimizer = AllocationOptimizer(
-        _make_account(200, a, b, unconfigured), [_make_config("crn:a"), _make_config("crn:b")]
-    )
-
-    result = optimizer.optimize()
-    projected = _projected(result, optimizer.account)
-    assert projected == {"crn:a": 80, "crn:b": 70, "crn:u": 60}
-
-    is_valid, errors = optimizer.validate_allocations(result)
-    assert not is_valid
-    msg = next(e for e in errors if "account budget" in e)
-    assert "exceed the 200s account budget by 10s" in msg
-    assert "Driven by: 28-day usage requires 150s" in msg
-    assert "minimum_allocation_seconds" not in msg
-    # Consumed usage is the sole driver and no knob is in play: no fix is offered
-    # (we never advise contacting support or re-running optimize).
-    assert "support" not in msg
-    assert "To fix:" not in msg
-
-
-def test_optimize_min_alloc_squeeze_overruns_budget_with_config_fix_diagnostic() -> None:
-    """Floors driven by minimum_allocation_seconds: diagnostic suggests lowering it."""
-    # budget=100, unallocated=0, three instances each holding ~33 with consumed=0.
-    # min_alloc=50 forces each floor to 50; sum=150 > 100. consumed_bucket=0.
-    a = _inactive_instance("crn:a", allocation=34)
-    b = _inactive_instance("crn:b", allocation=33)
-    c = _inactive_instance("crn:c", allocation=33)
-    optimizer = AllocationOptimizer(
-        _make_account(100, a, b, c),
-        [_make_config("crn:a"), _make_config("crn:b"), _make_config("crn:c")],
-        minimum_allocation_seconds=50,
-    )
-
-    result = optimizer.optimize()
-    is_valid, errors = optimizer.validate_allocations(result)
-    assert not is_valid
-    msg = next(e for e in errors if "account budget" in e)
-    assert "exceed the 100s account budget by 50s" in msg
-    assert "Driven by: minimum_allocation_seconds requires 150s" in msg
-    assert "28-day usage" not in msg
-    assert "To fix: lower minimum_allocation_seconds." in msg
-    assert "IBM Quantum support" not in msg
-
-
-def test_optimize_floor_tie_attributes_to_consumed_seconds() -> None:
-    """When consumed == minimum_allocation_seconds, the floor source ties to consumed_seconds.
-
-    Diagnostic should blame 28-day usage (the unfixable source) rather than the config knob.
-    """
-    # budget=150, two instances each with consumed=60 == min_alloc=60, plus 40 on an
-    # unconfigured instance. floors sum to 120 + 40 = 160 > 150.
-    a = _inactive_instance("crn:a", allocation=50, consumed=60)
-    b = _inactive_instance("crn:b", allocation=50, consumed=60)
-    unconfigured = _inactive_instance("crn:u", allocation=40)
-    optimizer = AllocationOptimizer(
-        _make_account(150, a, b, unconfigured), [_make_config("crn:a"), _make_config("crn:b")]
-    )
-
-    result = optimizer.optimize()
-    is_valid, errors = optimizer.validate_allocations(result)
-    assert not is_valid
-    msg = next(e for e in errors if "account budget" in e)
-    assert "exceed the 150s account budget by 10s" in msg
-    assert "Driven by: 28-day usage requires 120s" in msg
-    assert "minimum_allocation_seconds" not in msg
-    assert "To fix:" not in msg
-
-
-def test_optimize_unmanaged_drag_overruns_budget_with_diagnostic() -> None:
-    """Unmanaged allocation plus a min-alloc floor pushes the projection over budget."""
-    # budget=100, unallocated=5, loaded A holds 50 → unmanaged=45.
-    # consumed=10 < min_alloc=60 → floor=60 from minimum_allocation_seconds.
-    # floor_required = 60 + 45 = 105 > 100.
-    inst = _inactive_instance("crn:a", allocation=50, consumed=10)
-    optimizer = AllocationOptimizer(
-        AccountPlan(
-            account_id="test",
-            plan=Plan.PAYGO,
-            allocation_budget_seconds=100,
-            unallocated_seconds=5,
-            consumed_seconds=inst.consumed_seconds,
-            limit_seconds=None,
-            instances=(inst,),
-        ),
-        [_make_config("crn:a")],
-    )
-
-    result = optimizer.optimize()
-    is_valid, errors = optimizer.validate_allocations(result)
-    assert not is_valid
-    msg = next(e for e in errors if "account budget" in e)
-    assert "exceed the 100s account budget by 5s" in msg
-    assert "minimum_allocation_seconds requires 60s" in msg
-    assert "unmanaged instances hold 45s" in msg
-    assert "To fix: lower minimum_allocation_seconds." in msg
-
-
-# ---------------------------------------------------------------------------
-# Invariant 1 (reserve buffer): the effective-budget cap with a reserve in play
+# optimize() can only produce plans that violate this invariant over budget; see
+# the over-budget regime section below.
 # ---------------------------------------------------------------------------
 
 
@@ -370,56 +259,23 @@ def test_validate_allocations_reserve_violation() -> None:
 
 
 def test_validate_allocations_reserve_fails_when_floors_exceed_cap() -> None:
-    """When unavoidable floors exceed the budget-based reserve cap, invariant 2 fails.
+    """When even the over-budget floors exceed the budget-based reserve cap, invariant 1 fails.
 
     The reserve is a fixed fraction of the account budget, so it does not go silent
     just because the movable pool is empty. budget=100, reserve=50% → cap=50, but the
-    instance is parked at its consumed floor of 80 > 50, so the reserve cannot be
-    honored and invariant 2 fires.
+    instance's floor is minimum_allocation_seconds=80 > 50.
     """
-    # Only managed instance is held above its consumed floor; unallocated=0 (account is full).
-    inst = _make_instance("crn:a", 100, consumed=80)
-    account = AccountPlan(
-        account_id="test",
-        plan=Plan.PAYGO,
-        allocation_budget_seconds=100,
-        unallocated_seconds=0,
-        consumed_seconds=inst.consumed_seconds,
-        limit_seconds=None,
-        instances=(inst,),
-    )
-    optimizer = AllocationOptimizer(account, [_make_config("crn:a")], allocation_reserve_percent=50.0)
-    is_valid, errors = optimizer.validate_allocations(OptimizationResult({}, {}))
-    assert not is_valid
-    msg = next(e for e in errors if "cap" in e)
-    # The reserve is unachievable, not just overshot: floors alone overflow the cap.
-    # The message says it's unavoidable, names the reserve in the cap, and the driver.
-    assert "exceed the 50s cap (100s account budget − 50s reserve at 50.0%) by 50s" in msg
-    assert "Driven by: 28-day usage requires 80s" in msg
-    assert "To fix: lower allocation_reserve_percent." in msg
-
-
-def test_reserve_too_high_names_minimum_allocation_driver() -> None:
-    """When the config minimum (not 28-day usage) is what overflows the cap, the
-    message names minimum_allocation_seconds and offers lowering it as a fix."""
-    # No usage, so the floor is driven entirely by minimum_allocation_seconds=80.
-    inst = _make_instance("crn:a", 80, consumed=0)
-    account = AccountPlan(
-        account_id="test",
-        plan=Plan.PAYGO,
-        allocation_budget_seconds=100,
-        unallocated_seconds=20,
-        consumed_seconds=inst.consumed_seconds,
-        limit_seconds=None,
-        instances=(inst,),
-    )
+    inst = _make_instance("crn:a", 100, consumed=0)
+    account = _make_account(100, inst)
     optimizer = AllocationOptimizer(
         account, [_make_config("crn:a")], minimum_allocation_seconds=80, allocation_reserve_percent=50.0
     )
+    assert optimizer.over_budget
     is_valid, errors = optimizer.validate_allocations(OptimizationResult({}, {}))
     assert not is_valid
     msg = next(e for e in errors if "cap" in e)
-    assert "Driven by: minimum_allocation_seconds requires 80s" in msg
+    assert "exceed the 50s cap (100s account budget − 50s reserve at 50.0%) by 50s" in msg
+    assert "the account is over budget, and floors require 80s" in msg
     # Both discretionary levers are offered, reserve first.
     assert "To fix: lower allocation_reserve_percent and/or lower minimum_allocation_seconds." in msg
 
@@ -1079,7 +935,8 @@ def test_end_to_end_mixed_passes_validation(mixed_account: tuple[AccountPlan, li
 
 
 # ---------------------------------------------------------------------------
-# Over-budget regime: plan-wide usage >= allocation budget
+# Over-budget regime: plan-wide usage >= allocation budget, or the under-budget
+# floors don't fit under the effective budget
 #
 # Allocation is capped at 28-day usage so fairness stays >= 1.0, and instances
 # whose usage reached their limit drop to the minimum.
@@ -1125,6 +982,102 @@ def test_under_budget_one_second_below() -> None:
     optimizer = AllocationOptimizer(_make_account(1000, inst, consumed=999), [_make_config("crn:a")])
     assert not optimizer.over_budget
     assert _projected(optimizer.optimize(), optimizer.account)["crn:a"] == 1000
+
+
+def _squeezed_optimizer(
+    busy_usage: int, *, busy_alloc: int = 600, idle_alloc: int = 200, reserve_percent: float = 0.0
+) -> AllocationOptimizer:
+    """Budget 1000 with minimum_allocation_seconds=100: one busy instance and two unused ones.
+
+    Plan-wide usage is just `busy_usage`, so it stays under the budget, but the
+    under-budget floors (busy_usage + 100 + 100) overflow it once busy_usage > 800.
+    """
+    busy = _active_instance("crn:busy", allocation=busy_alloc, consumed=busy_usage)
+    idle_1 = _inactive_instance("crn:idle-1", allocation=idle_alloc)
+    idle_2 = _inactive_instance("crn:idle-2", allocation=idle_alloc)
+    return AllocationOptimizer(
+        _make_account(1000, busy, idle_1, idle_2),
+        [_make_config("crn:busy"), _make_config("crn:idle-1"), _make_config("crn:idle-2")],
+        minimum_allocation_seconds=100,
+        allocation_reserve_percent=reserve_percent,
+    )
+
+
+def test_under_budget_while_floors_fit_exactly() -> None:
+    optimizer = _squeezed_optimizer(busy_usage=800)
+    assert not optimizer.over_budget
+
+    result = optimizer.optimize()
+
+    assert _projected(result, optimizer.account) == {"crn:busy": 800, "crn:idle-1": 100, "crn:idle-2": 100}
+    is_valid, errors = optimizer.validate_allocations(result)
+    assert is_valid, errors
+
+
+def test_over_budget_once_floors_overflow_while_usage_is_under_budget() -> None:
+    """Holding the under-budget floors would need 801 + 100 + 100 = 1001s of the 1000s budget."""
+    optimizer = _squeezed_optimizer(busy_usage=801)
+    assert not optimizer.account.over_allocation_budget
+    assert optimizer.over_budget
+
+    result = optimizer.optimize()
+
+    # The same allocation as at 800s of usage, now with fairness just above 1.0.
+    assert _projected(result, optimizer.account) == {"crn:busy": 800, "crn:idle-1": 100, "crn:idle-2": 100}
+    is_valid, errors = optimizer.validate_allocations(result)
+    assert is_valid, errors
+
+
+def test_over_budget_once_floors_overflow_the_reserve() -> None:
+    """A 10% reserve caps total allocation at 900, which under-budget floors of 800 + 100 + 100 overflow."""
+    optimizer = _squeezed_optimizer(busy_usage=800, reserve_percent=10.0)
+    assert optimizer.over_budget
+
+    result = optimizer.optimize()
+
+    # busy gets what the idle instances' floors leave of the cap: 900 − 100 − 100.
+    assert _projected(result, optimizer.account) == {"crn:busy": 700, "crn:idle-1": 100, "crn:idle-2": 100}
+    is_valid, errors = optimizer.validate_allocations(result)
+    assert is_valid, errors
+
+
+def test_over_budget_once_floors_overflow_with_unmanaged_allocation() -> None:
+    """200s held by an unconfigured instance leaves 800s, short of under-budget floors of 750 + 100."""
+    busy = _active_instance("crn:busy", allocation=600, consumed=750)
+    idle = _inactive_instance("crn:idle", allocation=200)
+    account = AccountPlan(
+        account_id="test",
+        plan=Plan.PAYGO,
+        allocation_budget_seconds=1000,
+        unallocated_seconds=0,
+        consumed_seconds=750,
+        limit_seconds=None,
+        instances=(busy, idle),
+    )
+    assert account.unmanaged_allocation_seconds == 200
+    optimizer = AllocationOptimizer(
+        account, [_make_config("crn:busy"), _make_config("crn:idle")], minimum_allocation_seconds=100
+    )
+    assert optimizer.over_budget
+
+    result = optimizer.optimize()
+
+    # busy gets what's left of the budget: 1000 − 200 unmanaged − 100 for idle's floor.
+    assert _projected(result, account) == {"crn:busy": 700, "crn:idle": 100}
+    is_valid, errors = optimizer.validate_allocations(result)
+    assert is_valid, errors
+
+
+def test_over_budget_from_floors_is_stable_after_applying() -> None:
+    """Applying the result doesn't flip the regime back, as it doesn't depend on managed allocations."""
+    first = _squeezed_optimizer(busy_usage=900)
+    assert first.over_budget
+    assert _projected(first.optimize(), first.account) == {"crn:busy": 800, "crn:idle-1": 100, "crn:idle-2": 100}
+
+    second = _squeezed_optimizer(busy_usage=900, busy_alloc=800, idle_alloc=100)
+
+    assert second.over_budget
+    assert second.optimize().allocation_changes == {}
 
 
 def test_over_budget_uses_plan_wide_usage() -> None:
@@ -1377,7 +1330,7 @@ def test_over_budget_validate_rejects_unused_instance_below_minimum() -> None:
 
 
 def test_over_budget_budget_breach_names_the_regime() -> None:
-    """Floors are all at most the minimum, so the diagnostic names the regime, not usage."""
+    """Floors are all at most the minimum, so the diagnostic suggests lowering it."""
     a = _inactive_instance("crn:a", allocation=50)
     b = _inactive_instance("crn:b", allocation=50)
     optimizer = AllocationOptimizer(
@@ -1390,8 +1343,7 @@ def test_over_budget_budget_breach_names_the_regime() -> None:
 
     assert not is_valid
     msg = next(e for e in errors if "account budget" in e)
-    assert "over its allocation budget, and floors require 160s" in msg
-    assert "28-day usage requires" not in msg
+    assert "over budget, and floors require 160s" in msg
     assert "To fix: lower minimum_allocation_seconds." in msg
 
 

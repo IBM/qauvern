@@ -33,6 +33,20 @@ instances:
     crn: '{CRN_RUNNING}'
 """
 
+CRN_BUSY = "crn:v1:bluemix:public:quantum-computing:us-east:a/acc:busy::"
+CRN_IDLE = "crn:v1:bluemix:public:quantum-computing:us-east:a/acc:idle::"
+
+SQUEEZED_CONFIG_TEXT = f"""\
+account_id: acct-1
+plan: internal
+minimum_allocation_seconds: 100
+instances:
+  - name: Busy
+    crn: '{CRN_BUSY}'
+  - name: Idle
+    crn: '{CRN_IDLE}'
+"""
+
 
 @pytest.fixture
 def config_path(tmp_path: Path) -> Path:
@@ -71,7 +85,24 @@ def test_show_reports_over_budget(config_path: Path) -> None:
     result = _invoke(_over_budget_client(), "show", "--config", str(config_path))
 
     assert result.exit_code == 0, result.output
-    assert "Over allocation budget" in result.stdout
+    assert "Over budget" in result.stdout
+
+
+def test_optimize_applies_changes_when_floors_overflow_under_budget(tmp_path: Path) -> None:
+    """Usage of 950s is under the 1000s budget, but Busy's usage plus Idle's minimum of 100 is not."""
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(SQUEEZED_CONFIG_TEXT)
+    client = MockIBMQuantumAPIClient()
+    client.setup_account(account_id="acct-1", allocation_budget_seconds=1000)
+    client.setup_instance(CRN_BUSY, "Busy", 800, consumed_seconds=950, account_id="acct-1", consumed_24h=1)
+    client.setup_instance(CRN_IDLE, "Idle", 200, account_id="acct-1")
+
+    result = _invoke(client, "optimize", "--config", str(config_path), "-y")
+
+    assert result.exit_code == 0, result.output
+    # Busy gets what Idle's minimum leaves: 1000 − 100.
+    assert client.instances[CRN_BUSY].allocation_seconds == 900
+    assert client.instances[CRN_IDLE].allocation_seconds == 100
 
 
 def test_show_omits_over_budget_line_under_budget(config_path: Path) -> None:
@@ -83,4 +114,4 @@ def test_show_omits_over_budget_line_under_budget(config_path: Path) -> None:
     result = _invoke(client, "show", "--config", str(config_path))
 
     assert result.exit_code == 0, result.output
-    assert "Over allocation budget" not in result.stdout
+    assert "Over budget" not in result.stdout

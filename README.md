@@ -332,9 +332,9 @@ See [Design.md](Design.md) for full algorithm details and the invariants the opt
 
 ### When Usage Exceeds the Allocation Budget
 
-Some plans allow an account's usage to exceed its allocation budget, up to a limit. qauvern handles this automatically: once the account's 28-day usage, across every instance on the plan, reaches the allocation budget, it changes how it allocates.
+Some plans allow an account's usage to exceed its allocation budget, up to a limit. qauvern handles this automatically by changing how it allocates once the account is over budget. That happens once the account's 28-day usage, across every instance on the plan, reaches the allocation budget, or sooner if the budget, less any `allocation_reserve_percent` and the allocation held by unconfigured instances, can no longer give every configured instance at least its 28-day usage and `minimum_allocation_seconds`. For example, with a budget of 1000s and `minimum_allocation_seconds: 100`, an account with one instance that used 950s and one unused instance is over budget, since it would need 1050s.
 
-Once your account has used its whole budget, qauvern keeps each of your instances at `fairness >= 1.0`. Within that cap, allocation is still distributed by activity score.
+Once your account is over budget, qauvern keeps each of your instances at `fairness >= 1.0`. Within that cap, allocation is still distributed by activity score.
 
 An instance whose usage has reached its limit cannot run, so qauvern drops it to `minimum_allocation_seconds` (or to its usage, if lower), freeing that allocation for instances that can run.
 
@@ -351,7 +351,7 @@ For example, with a budget of 1000s, 28-day account usage of 1200s, and `minimum
 - An instance with no 28-day usage keeps the full `minimum_allocation_seconds`, as a buffer for its first runs. Its fairness is 0 no matter its allocation.
 - An instance whose 28-day usage is below `minimum_allocation_seconds` gets an allocation equal to its usage, below the minimum.
 
-`analyze` explains when this applies: an `OVER ALLOCATION BUDGET` section in `--format table`, `account.over_allocation_budget` and per-instance `limit_reached` in `--format json`, and a `limit_reached` column in `--format csv`.
+`analyze` explains when this applies: an `OVER BUDGET` section in `--format table`, `account.over_budget` and per-instance `limit_reached` in `--format json`, and a `limit_reached` column in `--format csv`.
 
 ### How Net Grants Expire
 

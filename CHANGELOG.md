@@ -5,6 +5,16 @@ All notable changes to qauvern will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-03
+
+### Fixed
+
+- `optimize` no longer refuses to apply changes when 28-day usage is below the allocation budget but the budget can't give every instance at least its usage and `minimum_allocation_seconds`. qauvern now treats this as over budget too, capping allocations at 28-day usage. See [When Usage Exceeds the Allocation Budget](README.md#when-usage-exceeds-the-allocation-budget).
+
+### Changed
+
+- In `analyze --format json`, renamed `account.over_allocation_budget` to `account.over_budget`, as it can now also be `true` when usage is below the allocation budget, per the fix above.
+
 ## [0.14.0] - 2026-10-02
 
 ### Changed
@@ -205,6 +215,7 @@ The focus of this release is improving `qauvern configure` and the configuration
 - YAML configuration with `configure` command for auto-discovery
 - Configurable minimum allocation floor
 
+[0.15.0]: https://github.com/ibm/qauvern/releases/tag/v0.15.0
 [0.14.0]: https://github.com/ibm/qauvern/releases/tag/v0.14.0
 [0.13.0]: https://github.com/ibm/qauvern/releases/tag/v0.13.0
 [0.12.0]: https://github.com/ibm/qauvern/releases/tag/v0.12.0

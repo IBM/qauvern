@@ -44,7 +44,7 @@ def format_optional_seconds(seconds: int | None) -> str:
 def format_fairness(fairness: float, *, over_budget: bool = False) -> str:
     """Format fairness value with color indicators.
 
-    Once the account is over its allocation budget, fairness >= 1.0 is the goal
+    Once the account is over budget, fairness >= 1.0 is the goal
     rather than a warning sign, so the colors flip.
     """
     if over_budget:

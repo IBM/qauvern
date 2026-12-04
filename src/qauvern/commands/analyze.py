@@ -182,10 +182,10 @@ def _format_over_budget_section(report: AnalyzeReport) -> list[str]:
     lines = [
         "",
         "=" * 80,
-        "OVER ALLOCATION BUDGET",
+        "OVER BUDGET",
         "=" * 80,
-        "28-day usage has reached the allocation budget, so each instance's allocation is capped at",
-        "its 28-day usage, keeping fairness >= 1.0.",
+        "The allocation budget can't cover every instance's 28-day usage and minimum_allocation_seconds,",
+        "so each instance's allocation is capped at its 28-day usage, keeping fairness >= 1.0.",
     ]
     limit_reached = [inst for inst in report.account.instances if inst.crn in report.limit_reached_crns]
     if limit_reached:
@@ -306,7 +306,7 @@ def format_analyze_json(report: AnalyzeReport) -> str:
             "configured_consumed_seconds": account.configured_consumed_seconds,
             "limit_seconds": account.limit_seconds,
             "unmanaged_allocation_seconds": account.unmanaged_allocation_seconds,
-            "over_allocation_budget": report.over_budget,
+            "over_budget": report.over_budget,
         },
         "reserve": {
             "percent": report.allocation_reserve_percent,

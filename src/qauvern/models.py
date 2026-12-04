@@ -155,7 +155,9 @@ class AccountPlan:
     def over_allocation_budget(self) -> bool:
         """Whether plan-wide 28-day usage has reached the allocation budget, which some plans allow.
 
-        A zero budget always counts, as there is nothing to be under.
+        A zero budget always counts, as there is nothing to be under. This is only
+        one of the triggers for the optimizer's over-budget regime; see
+        `AllocationOptimizer.over_budget`.
         """
         return self.consumed_seconds >= self.allocation_budget_seconds
 
